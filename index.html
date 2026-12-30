@@ -60,7 +60,7 @@ label{display:block;font-weight:700;margin-top:12px}
 <div class="ekler"><button class="ekle" id="ekle">+ Yeni tarif ekle</button><button class="ekle" id="wekle">+ WhatsApp'tan ekle</button></div><input id="dosya" type="file" accept="application/pdf,.pdf" multiple hidden></div></header>
 <main class="w"><p class="note" id="deneme" hidden>Deneme modu: Firebase henüz bağlı değil. Eklediğin tarifler sayfayı kapatınca silinir.</p>
 <nav class="chips" id="tur" aria-label="Türler"></nav><p id="say" aria-live="polite"></p><div id="g"></div><button class="iki" id="daha" hidden>Daha fazla göster</button>
-<p><button class="iki" id="cik" hidden>Çıkış yap</button></p></main></div>
+<p id="yer"></p><p><button class="iki" id="cik" hidden>Çıkış yap</button></p></main></div>
 <dialog id="d" aria-label="Tarif"><div class="bar"><button data-kapat>Geri dön</button><button id="df"></button></div><div class="in" id="ic"></div></dialog>
 <dialog id="y" aria-label="Tarif ekle"><div class="bar"><button id="yk">Vazgeç</button></div><div class="in"><h2 id="yb">Yeni tarif</h2><p id="yd" role="status"></p>
 <label class="tik" id="tt"><input type="checkbox" id="etarih"><span>Yükleme tarihi olarak dosyanın kendi tarihini kullan</span></label>
@@ -70,9 +70,11 @@ label{display:block;font-weight:700;margin-top:12px}
 <script type="module">
 // Ayar dosyası bulunamazsa (örneğin tek dosya önizlemesinde) deneme moduna geçer
 let ayarHata=false;const ayar=await import('./firebase-config.js').catch(e=>{console.error(e);ayarHata=true;return{}});
-const {firebaseConfig={},baslik='Annemin örgü tarifleri',turler=['Kız bebek','Erkek bebek','Hayvan','Çizgi film','Kış ve yılbaşı','Diğer']}=ayar;
+const {firebaseConfig={},baslik="İsmihan'ın örgü tarifleri",kartli=false,turler=['Kız bebek','Erkek bebek','Hayvan','Çizgi film','Kış ve yılbaşı','Diğer']}=ayar;
 const FB='https://www.gstatic.com/firebasejs/13.5.1/',PJ='https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/';
 const $=i=>document.getElementById(i),DENEME=!firebaseConfig.apiKey,ADET=60;
+// Kartsız kullanım: PDF'ler veritabanında parça parça durur, ücretsiz alan 1 GB
+const PARCA=900*1024,SINIR=980e6;
 const kac=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
 const duz=s=>String(s).toLocaleLowerCase('tr').replace(/ı/g,'i').normalize('NFD').replace(/[\u0300-\u036f]/g,'');
 const tarih=d=>d.toLocaleDateString('tr-TR',{day:'numeric',month:'long',year:'numeric'});
@@ -82,33 +84,51 @@ document.title=baslik;document.querySelectorAll('.bas').forEach(e=>e.textContent
 
 /* ---------- Veri: Firebase ya da deneme modu ---------- */
 async function firebaseVeri(){
-  const [{initializeApp},A,F,S]=await Promise.all(['app','auth','firestore','storage'].map(x=>import(FB+'firebase-'+x+'.js')));
-  const app=initializeApp(firebaseConfig),au=A.getAuth(app),st=S.getStorage(app);
+  const [{initializeApp},A,F,P,S]=await Promise.all(['app','auth','firestore','firestore-lite',...kartli?['storage']:[]].map(x=>import(FB+'firebase-'+x+'.js')));
+  const app=initializeApp(firebaseConfig),au=A.getAuth(app),st=S?.getStorage(app);
   const db=F.initializeFirestore(app,{localCache:F.persistentLocalCache({tabManager:F.persistentMultipleTabManager()})});
-  const kol=F.collection(db,'tarifler');let birak;
+  const kol=F.collection(db,'tarifler'),pd=P.getFirestore(app),pRef=(id,n)=>P.doc(pd,'tarifler',id,'parcalar',String(n));let birak;
+  // Kalıcı olmayan hatalarda birkaç kez yeniden dener
+  const israr=async f=>{for(let i=0;;i++)try{return await f()}catch(e){if(i>2||/permission-denied|resource-exhausted|unauthenticated/.test(e.code))throw e;await new Promise(o=>setTimeout(o,1500*(i+1)))}};
+  const parcaSil=async(id,n)=>{for(let i=0;i<n;i++)await israr(()=>P.deleteDoc(pRef(id,i)))};
   return {
     oturum:f=>A.onAuthStateChanged(au,f),
     giris:(e,s)=>A.signInWithEmailAndPassword(au,e,s),
     cikis:()=>{birak?.();return A.signOut(au)},
     dinle(f,hata){birak?.();birak=F.onSnapshot(kol,s=>f(s.docs.map(d=>{const v=d.data();return{...v,id:d.id,tarih:v.tarih.toDate()}})),hata)},
+    async pdf(x,ilerle){
+      if(!x.parca)return indir(x.pdfUrl,ilerle);
+      const L=[];let sira=0,n=0;
+      await Promise.all([1,2,3].map(async()=>{while(sira<x.parca){const i=sira++,d=await israr(()=>P.getDoc(pRef(x.id,i)));if(!d.exists())throw Error('Eksik parça '+i);L[i]=d.data().v.toUint8Array();n+=L[i].length;ilerle(n,x.boy2)}}));
+      return new Blob(L,{type:'application/pdf'});
+    },
     async ekle(k,pdf,kapak,ilerle){
+      if(!kartli){
+        const ref=F.doc(kol),parca=Math.ceil(pdf.size/PARCA);let i=0;
+        const kapakUrl=await new Promise((ok,red)=>{const o=new FileReader;o.onload=()=>ok(o.result);o.onerror=red;o.readAsDataURL(kapak)});
+        try{
+          for(;i<parca;i++){const v=P.Bytes.fromUint8Array(new Uint8Array(await pdf.slice(i*PARCA,(i+1)*PARCA).arrayBuffer()));await israr(()=>P.setDoc(pRef(ref.id,i),{v}));ilerle((i+1)/parca)}
+          await israr(()=>P.setDoc(P.doc(pd,'tarifler',ref.id),{...k,kapakUrl,parca,boy2:pdf.size,tarih:P.Timestamp.fromDate(k.tarih)}));
+        }catch(e){await parcaSil(ref.id,i+1).catch(()=>{});throw e}
+        return;
+      }
       const ref=F.doc(kol),onbellek='private,max-age=31536000',p=S.ref(st,`tarifler/${ref.id}.pdf`),r=S.ref(st,`kapaklar/${ref.id}.jpg`);
       try{
         const is=S.uploadBytesResumable(p,pdf,{contentType:'application/pdf',cacheControl:onbellek});
         await new Promise((ok,red)=>is.on('state_changed',s=>ilerle(s.bytesTransferred/s.totalBytes),red,ok));
         await S.uploadBytes(r,kapak,{contentType:'image/jpeg',cacheControl:onbellek});
         const [pdfUrl,kapakUrl]=await Promise.all([S.getDownloadURL(p),S.getDownloadURL(r)]);
-        await F.setDoc(ref,{...k,pdfUrl,kapakUrl,tarih:F.Timestamp.fromDate(k.tarih)});
+        await F.setDoc(ref,{...k,pdfUrl,kapakUrl,boy2:pdf.size,tarih:F.Timestamp.fromDate(k.tarih)});
       }catch(e){await Promise.allSettled([S.deleteObject(p),S.deleteObject(r)]);throw e}
     },
     guncelle:(id,k)=>F.updateDoc(F.doc(kol,id),k),
-    async kaldir(id){await F.deleteDoc(F.doc(kol,id));await Promise.allSettled([S.deleteObject(S.ref(st,`tarifler/${id}.pdf`)),S.deleteObject(S.ref(st,`kapaklar/${id}.jpg`))])}
+    async kaldir(id,parca){await F.deleteDoc(F.doc(kol,id));if(parca)return parcaSil(id,parca).catch(e=>console.error(e));await Promise.allSettled([S.deleteObject(S.ref(st,`tarifler/${id}.pdf`)),S.deleteObject(S.ref(st,`kapaklar/${id}.jpg`))])}
   };
 }
 function denemeVeri(){
   let L=[],f=()=>{},n=0;const h=()=>f(L.map(x=>({...x})));
-  return{oturum:g=>g({}),dinle(g){f=g;h()},cikis(){},
-    async ekle(k,pdf,kapak,i){i(1);L.push({...k,blob:pdf,id:'d'+n++,pdfUrl:URL.createObjectURL(pdf),kapakUrl:URL.createObjectURL(kapak)});h()},
+  return{oturum:g=>g({}),pdf:async x=>x.blob,dinle(g){f=g;h()},cikis(){},
+    async ekle(k,pdf,kapak,i){i(1);L.push({...k,blob:pdf,boy2:pdf.size,id:'d'+n++,kapakUrl:URL.createObjectURL(kapak)});h()},
     async guncelle(id,k){Object.assign(L.find(x=>x.id===id),k);h()},async kaldir(id){L=L.filter(x=>x.id!==id);h()}};
 }
 
@@ -137,10 +157,38 @@ async function fotoYeri(s,t){
 }
 async function kapakYap(s){
   const t=await ciz1(s,1100);let [x,y,w,h]=(await fotoYeri(s,t).catch(()=>null))||[0,0,1,1];
-  x*=t.width;w*=t.width;y*=t.height;h*=t.height;const k=document.createElement('canvas');k.width=480;k.height=600;
+  x*=t.width;w*=t.width;y*=t.height;h*=t.height;const k=document.createElement('canvas');k.width=kartli?480:360;k.height=kartli?600:450;
   if(w/h>.8){const n=h*.8;x+=(w-n)/2;w=n}else{const n=w/.8;y+=(h-n)/2;h=n}
-  k.getContext('2d').drawImage(t,x,y,w,h,0,0,480,600);t.width=0;
-  return new Promise((ok,red)=>k.toBlob(b=>b?ok(b):red(Error('kapak')),'image/jpeg',.82));
+  k.getContext('2d').drawImage(t,x,y,w,h,0,0,k.width,k.height);t.width=0;
+  return new Promise((ok,red)=>k.toBlob(b=>b?ok(b):red(Error('kapak')),'image/jpeg',kartli?.82:.72));
+}
+// PDF içindeki fotoğrafları küçültür; yazılara dokunmaz. Olmazsa ya da az kazandırırsa asıl dosya kalır
+let pl;const pdflib=()=>pl??=import('https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.esm.min.js').catch(e=>{pl=null;throw e});
+const inflate=async u=>new Uint8Array(await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+async function kucult(f,sayfa){
+  try{
+    const {PDFDocument:D,PDFName:N,PDFRawStream:R,PDFArray:A,PDFNumber:S}=await pdflib(),d=await D.load(await f.arrayBuffer(),{updateMetadata:false}),c=d.context,al=(x,k)=>x.dict.lookup(N.of(k));
+    for(const [ref,o] of c.enumerateIndirectObjects()){
+      if(!(o instanceof R)||String(al(o,'Subtype'))!=='/Image'||o.contents.length<40000||al(o,'Decode')||al(o,'Mask')||String(al(o,'ImageMask'))==='true'||String(al(o,'BitsPerComponent'))!=='8')continue;
+      const cs=al(o,'ColorSpace');let rgb=String(cs)==='/DeviceRGB';if(cs instanceof A&&String(cs.lookup(0))==='/ICCBased')rgb=String(cs.lookup(1)?.dict?.lookup(N.of('N')))==='3';if(!rgb)continue;
+      const w=al(o,'Width').asNumber(),h=al(o,'Height').asNumber(),fl=al(o,'Filter'),F=(fl instanceof A?fl.asArray():[fl]).map(String).join(''),k=Math.min(1,1500/Math.max(w,h));
+      if(w*h>4e7)continue;let kay,veriB=o.contents;
+      try{
+        if(F==='/FlateDecode/DCTDecode')veriB=await inflate(veriB);
+        if(F.endsWith('/DCTDecode')&&F.length<25)kay=await createImageBitmap(new Blob([veriB],{type:'image/jpeg'}),{imageOrientation:'none'});
+        else if(F==='/FlateDecode'&&!al(o,'DecodeParms')){const b=await inflate(veriB);if(b.length<w*h*3)continue;const q=new Uint8ClampedArray(w*h*4);for(let i=0,j=0;j<q.length;){q[j++]=b[i++];q[j++]=b[i++];q[j++]=b[i++];q[j++]=255}kay=await createImageBitmap(new ImageData(q,w,h))}
+        else continue;
+        const t=document.createElement('canvas');t.width=Math.round(w*k);t.height=Math.round(h*k);t.getContext('2d').drawImage(kay,0,0,t.width,t.height);kay.close();
+        const y=await new Promise(ok=>t.toBlob(ok,'image/jpeg',.75)),bw=t.width,bh=t.height;t.width=0;
+        if(!y||y.size>o.contents.length*.8)continue;
+        const s=o.dict.clone(c);s.delete(N.of('DecodeParms'));s.set(N.of('Filter'),N.of('DCTDecode'));s.set(N.of('ColorSpace'),N.of('DeviceRGB'));s.set(N.of('Width'),S.of(bw));s.set(N.of('Height'),S.of(bh));s.set(N.of('Length'),S.of(y.size));
+        c.assign(ref,R.of(s,new Uint8Array(await y.arrayBuffer())));
+      }catch(e){console.warn('Resim küçültülemedi',e)}
+    }
+    const yeni=new Blob([await d.save({updateFieldAppearances:false})],{type:'application/pdf'});
+    if(yeni.size>f.size*.9)return f;
+    const p=await pdfAc(yeni),ayni=p.numPages===sayfa;p.loadingTask.destroy();return ayni?yeni:f;
+  }catch(e){console.warn('PDF küçültülemedi, aslı yüklenecek',e);return f}
 }
 function adBul(f){const a=f.replace(/\.pdf$/i,'').replace(/[_\-.+]+/g,' ').replace(/([a-zçğıöşü])([A-ZÇĞİÖŞÜ])/g,'$1 $2').replace(/\b(turkish|pattern|tarifi?|amigurumi|yap[ıi]l[ıi][şs][ıi]?|pdf|doll)\b/gi,' ').replace(/(^|\s)\d{4,}(?=\s|$)/g,' ').replace(/(\S{3,})TR(?=\s|$)/,'$1').replace(/(^|\s)tr(?=\s|$)/gi,' ').replace(/\s+/g,' ').trim();
   return (a||f.replace(/\.pdf$/i,'')).split(' ').map(w=>w[0].toLocaleUpperCase('tr')+w.slice(1).toLocaleLowerCase('tr')).join(' ')}
@@ -156,6 +204,7 @@ async function incele(f){
 }
 
 /* ---------- Türler: ayar dosyasındakiler + tariflere sonradan eklenenler ---------- */
+const kullanilan=()=>T.reduce((a,x)=>a+(x.parca||x.blob?x.boy2+40000:0),0);
 const TURSUZ='Türü seçilmemiş';let ekTur=[];
 function butunTur(){const g=new Map;for(const t of [...turler,...T.flatMap(x=>x.tur).sort((a,b)=>a.localeCompare(b,'tr')),...ekTur])if(!g.has(duz(t)))g.set(duz(t),t);return[...g.values()]}
 
@@ -172,6 +221,7 @@ function ciz(){
   $('say').textContent=!hazir?'Tarifler geliyor…':L.length?L.length+' tarif':!T.length?'Henüz tarif yok. "Yeni tarif ekle" düğmesine dokun.':tur==='Favorilerim'&&!q.length?'Henüz favorin yok. Beğendiğin tarifin kalbine dokun.':'Bulunamadı. Başka bir kelime dene ya da Hepsi düğmesine dokun.';
   $('g').innerHTML=L.slice(0,adet).map(x=>`<article><button class="ac" data-a="${kac(x.id)}"><img src="${kac(x.kapakUrl)}" alt="" loading="lazy"><b>${kac(x.ad)}</b><span>${x.sayfa} sayfa</span><span>${tarih(x.tarih)}</span></button><button class="fav" data-f="${kac(x.id)}" aria-label="${kac(x.ad)} favori" aria-pressed="${!!x.fav}">${H}</button></article>`).join('');
   $('daha').hidden=L.length<=adet;favCiz();
+  $('yer').textContent=!kartli&&hazir?`Kullanılan alan: ${Math.round(kullanilan()/1e6)} MB / ${SINIR/1e6} MB`:'';
 }
 function favCiz(){const x=T.find(x=>x.id===acik);if(x){$('df').setAttribute('aria-pressed',!!x.fav);$('df').innerHTML=H+(x.fav?'Favorimde':'Favoriye ekle')}}
 const dene=p=>Promise.resolve(p).catch(e=>{console.error(e);mesaj('Olmadı. İnternetini kontrol edip tekrar dene.')});
@@ -198,8 +248,8 @@ async function ac(id){
   <div class="dug"><button class="iki" id="duzenle">Adını veya türünü değiştir</button><button class="iki" id="kaldir">Bu tarifi sil</button></div><div id="form"></div>`;
   favCiz();$('d').showModal();$('d').scrollTop=0;
   $('duzenle').onclick=()=>duzenle(x.id);$('kaldir').onclick=()=>silSor(x);
-  let b;try{b=x.blob||await indir(x.pdfUrl,(n,t)=>{if(acik===id)$('dur').textContent='Tarif açılıyor… '+(t?'%'+Math.min(100,Math.round(n/t*100)):(n/1e6).toFixed(1)+' MB')})}
-  catch(e){console.error(e);if(acik===id){$('dur').textContent='Tarif burada açılamadı. ';const a=document.createElement('a');a.href=x.pdfUrl;a.target='_blank';a.rel='noopener';a.textContent="PDF'yi ayrı sayfada aç";$('dur').append(a)}return}
+  let b;try{b=await veri.pdf(x,(n,t)=>{if(acik===id)$('dur').textContent='Tarif açılıyor… '+(t?'%'+Math.min(100,Math.round(n/t*100)):(n/1e6).toFixed(1)+' MB')})}
+  catch(e){console.error(e);if(acik===id){$('dur').textContent=x.pdfUrl?'Tarif burada açılamadı. ':'Tarif açılamadı. İnternetini kontrol edip tekrar dene.';if(!x.pdfUrl)return;const a=document.createElement('a');a.href=x.pdfUrl;a.target='_blank';a.rel='noopener';a.textContent="PDF'yi ayrı sayfada aç";$('dur').append(a)}return}
   if(acik!==id)return;
   dosya=new File([b],(x.ad.replace(/[\\/:*?"<>|]/g,' ').trim()||'tarif')+'.pdf',{type:'application/pdf'});
   $('ind').disabled=$('wp').disabled=false;$('ind').onclick=kayit;$('wp').onclick=gonder;
@@ -241,7 +291,7 @@ function duzenle(id){const x=T.find(x=>x.id===id),f=$('form');
   f.innerHTML=`<label for="yad">Tarifin adı</label><input class="al" id="yad" maxlength="80"><label>Türü</label>${turDugme(x.tur)}<div class="dug"><button class="ana" id="tamam">Kaydet</button></div>`;$('yad').value=x.ad;f.scrollIntoView();
   $('tamam').onclick=async()=>{const ad=$('yad').value.trim();if(!ad)return mesaj('Tarife bir ad yaz.');if(f.querySelector('.yeni'))turEkle(f.querySelector('[data-turler]'));$('tamam').disabled=true;await dene(veri.guncelle(id,{ad,tur:turOku(f)}).then(()=>{$('d').close();mesaj('Kaydedildi.')}));if($('tamam'))$('tamam').disabled=false}}
 function silSor(x){const f=$('form');f.innerHTML=`<p class="note"><b>${kac(x.ad)}</b> silinsin mi? Geri alınamaz.</p><div class="dug"><button class="ana" id="evet">Evet, sil</button><button class="iki" id="hayir">Hayır</button></div>`;f.scrollIntoView();
-  $('hayir').onclick=()=>f.textContent='';$('evet').onclick=async()=>{$('evet').disabled=true;await dene(veri.kaldir(x.id).then(()=>{$('d').close();mesaj('Tarif silindi.')}));if($('evet'))$('evet').disabled=false}}
+  $('hayir').onclick=()=>f.textContent='';$('evet').onclick=async()=>{$('evet').disabled=true;await dene(veri.kaldir(x.id,x.parca).then(()=>{$('d').close();mesaj('Tarif silindi.')}));if($('evet'))$('evet').disabled=false}}
 
 /* ---------- Yükleme ---------- */
 let K=[],yukluyor=false,okuma=0;
@@ -269,16 +319,17 @@ $('yk').onclick=()=>$('y').close();$('y').oncancel=e=>{if(yukluyor)e.preventDefa
 $('kaydet').onclick=async()=>{
   const bos=K.find(o=>!o.k.querySelector('input').value.trim());if(bos){bos.k.scrollIntoView();return mesaj('Bu tarife bir ad yaz.')}
   document.querySelectorAll('#yl .yeni').forEach(y=>turEkle(y.closest('[data-turler]')));
-  yukluyor=true;$('kaydet').disabled=$('yk').disabled=true;let tamam=0;const top=K.length,simdi=Date.now();let sira=0;
+  let dolu=false;yukluyor=true;$('kaydet').disabled=$('yk').disabled=true;let tamam=0;const top=K.length,simdi=Date.now();let sira=0;
   const kilit=await navigator.wakeLock?.request('screen').catch(()=>{});
   for(const o of [...K]){
     const {kapak,...b}=o.b,d=o.k.querySelector('.d');$('kaydet').textContent=`Yükleniyor: ${tamam+1} / ${top}`;
-    try{await veri.ekle({...b,ad:o.k.querySelector('input').value.trim(),tur:turOku(o.k),fav:false,dosya:o.f.name,boyut:o.f.size,tarih:$('etarih').checked&&!$('tt').hidden?new Date(o.f.lastModified):new Date(simdi+sira++)},o.f,kapak,y=>d.textContent='%'+Math.round(y*100));
+    try{let pdf=o.f;if(!kartli){d.textContent='Hazırlanıyor…';pdf=o.kucuk||=await kucult(o.f,b.sayfa);if(kullanilan()+pdf.size>SINIR){d.textContent='Yer kalmadı.';dolu=true;continue}}
+      await veri.ekle({...b,ad:o.k.querySelector('input').value.trim(),tur:turOku(o.k),fav:false,dosya:o.f.name,boyut:o.f.size,tarih:$('etarih').checked&&!$('tt').hidden?new Date(o.f.lastModified):new Date(simdi+sira++)},pdf,kapak,y=>d.textContent='%'+Math.round(y*100));
       tamam++;K=K.filter(x=>x!==o);o.k.remove();URL.revokeObjectURL(o.u)}
     catch(e){console.error(e);d.textContent='Yüklenemedi.'}
   }
   kilit?.release();yukluyor=false;$('kaydet').disabled=$('yk').disabled=false;$('kaydet').textContent='Tekrar dene';
-  if(K.length)$('yd').textContent=`${tamam} tarif yüklendi, ${K.length} tarif yüklenemedi. İnternetini kontrol edip tekrar dene.`;
+  if(K.length)$('yd').textContent=`${tamam} tarif yüklendi, ${K.length} tarif yüklenemedi. ${dolu?'Ücretsiz alan doldu.':'İnternetini kontrol edip tekrar dene.'}`;
   else{$('y').close();tur='Hepsi';$('ara').value='';ciz();mesaj(tamam+' tarif eklendi.')}
 };
 addEventListener('beforeunload',e=>{if(yukluyor)e.preventDefault()});
