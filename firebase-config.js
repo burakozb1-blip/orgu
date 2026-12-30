@@ -7,5 +7,6 @@ export const firebaseConfig = {
   appId: "1:437314570201:web:9eb4b61e3de5bf15f0fbc8"
 };
 
-export const baslik = "Annemin örgü tarifleri";
+export const baslik = "İsmihan'ın örgü tarifleri";
 export const turler = ["Kız bebek", "Erkek bebek", "Hayvan", "Çizgi film", "Kış ve yılbaşı", "Diğer"];
+export const kartli = false;
