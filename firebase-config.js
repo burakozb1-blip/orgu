@@ -1,15 +1,11 @@
-// Firebase'in verdiği bilgileri aşağıdaki tırnakların arasına yapıştırın.
-// Bu bilgiler gizli değildir. PDF'leri koruyan, KURULUM.md içindeki kurallardır.
-// apiKey boş kaldığı sürece site "deneme modu"nda açılır.
 export const firebaseConfig = {
-  apiKey: "",
-  authDomain: "",
-  projectId: "",
-  storageBucket: "",
-  messagingSenderId: "",
-  appId: ""
+  apiKey: "AIzaSyCsyyNG3Y0ZqtBf2Uwnu6Tk_j84eqD7J2s",
+  authDomain: "orgu-7533b.firebaseapp.com",
+  projectId: "orgu-7533b",
+  storageBucket: "orgu-7533b.firebasestorage.app",
+  messagingSenderId: "437314570201",
+  appId: "1:437314570201:web:9eb4b61e3de5bf15f0fbc8"
 };
 
-// Sitede görünen başlık ve tür düğmeleri. İstediğiniz gibi değiştirebilirsiniz.
 export const baslik = "Annemin örgü tarifleri";
 export const turler = ["Kız bebek", "Erkek bebek", "Hayvan", "Çizgi film", "Kış ve yılbaşı", "Diğer"];
